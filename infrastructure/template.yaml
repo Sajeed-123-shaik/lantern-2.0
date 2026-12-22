@@ -1,0 +1,78 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: >
+  Lantern 2.0 — Disruption-Aware Delivery Decision Intelligence Infrastructure
+  (API Gateway + Lambda / Optimization Engine + DynamoDB + SNS + EventBridge)
+
+Parameters:
+  EnvironmentName:
+    Type: String
+    Default: dev
+  BedrockModelId:
+    Type: String
+    Default: anthropic.claude-3-haiku-20240307-v1:0
+
+Resources:
+  LanternDecisionsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub lantern-decisions-${EnvironmentName}
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: pk
+          AttributeType: S
+        - AttributeName: sk
+          AttributeType: S
+      KeySchema:
+        - AttributeName: pk
+          KeyType: HASH
+        - AttributeName: sk
+          KeyType: RANGE
+
+  LanternAlertsTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: !Sub lantern-customer-updates-${EnvironmentName}
+
+  LanternOptimizationFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub lantern-optimizer-${EnvironmentName}
+      Runtime: python3.13
+      Handler: infrastructure.lambda_handler.handler
+      CodeUri: ../
+      MemorySize: 512
+      Timeout: 30
+      Environment:
+        Variables:
+          LANTERN_ENABLE_AWS: 'true'
+          LANTERN_DYNAMODB_TABLE: !Ref LanternDecisionsTable
+          LANTERN_SNS_TOPIC_ARN: !Ref LanternAlertsTopic
+          LANTERN_BEDROCK_MODEL_ID: !Ref BedrockModelId
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref LanternDecisionsTable
+        - SNSPublishMessagePolicy:
+            TopicName: !GetAtt LanternAlertsTopic.TopicName
+        - Statement:
+            - Effect: Allow
+              Action:
+                - bedrock:InvokeModel
+                - bedrock:Converse
+              Resource: '*'
+      Events:
+        ScheduledReevaluation:
+          Type: Schedule
+          Properties:
+            Schedule: rate(5 minutes)
+            Name: !Sub lantern-periodic-risk-check-${EnvironmentName}
+            Description: Periodic risk and disruption evaluation trigger
+            Enabled: false
+
+Outputs:
+  DecisionsTableName:
+    Value: !Ref LanternDecisionsTable
+  AlertsTopicArn:
+    Value: !Ref LanternAlertsTopic
+  OptimizationFunctionArn:
+    Value: !GetAtt LanternOptimizationFunction.Arn
